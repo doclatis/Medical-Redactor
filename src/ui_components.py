@@ -2,11 +2,92 @@
 import streamlit as st
 from streamlit_drawable_canvas import st_canvas
 from config import SETTINGS, STAGING_DIR
-from utils import get_readable_size
+from utils import get_readable_size, logger
 import os
 import shutil
 import stat
 from pathlib import Path
+
+def pick_folder_natively(prompt="Select Secure Hospital Staging Folder"):
+    """Open the operating system's own folder dialog and return the chosen path.
+
+    Returns the path as a string, or None if the user cancelled or no native
+    dialog is available on this platform (the caller then falls back to the
+    in-app folder explorer).
+
+    A browser cannot open an OS folder dialog itself, so this runs the dialog
+    as a subprocess of the Streamlit server. That only puts the dialog on the
+    user's screen when the server and the browser are on the same machine,
+    which is how this application is designed to be deployed (portable, run
+    locally). On a remote server the dialog would open there instead, so the
+    in-app explorer remains the fallback.
+    """
+    import subprocess
+    import sys
+
+    try:
+        if sys.platform == "darwin":
+            # 'choose folder' returns an alias; POSIX path converts it. osascript
+            # is not a foreground app, so activate first or the dialog can open
+            # behind the browser window.
+            script = (
+                'tell application "System Events" to activate\n'
+                f'set chosen to choose folder with prompt "{prompt}"\n'
+                'POSIX path of chosen'
+            )
+            result = subprocess.run(
+                ["osascript", "-e", script],
+                capture_output=True, text=True, timeout=300,
+            )
+            # Cancelling exits non-zero with "User canceled." on stderr.
+            if result.returncode != 0:
+                return None
+            return result.stdout.strip() or None
+
+        if os.name == "nt":
+            ps_script = (
+                "[System.Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms') | Out-Null; "
+                "$d = New-Object System.Windows.Forms.OpenFileDialog; "
+                "$d.ValidateNames = $false; "
+                "$d.CheckFileExists = $false; "
+                "$d.CheckPathExists = $true; "
+                "$d.FileName = 'Select this folder'; "
+                f"$d.Title = '{prompt}'; "
+                "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) "
+                "{ Write-Output ([System.IO.Path]::GetDirectoryName($d.FileName)) }"
+            )
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = subprocess.SW_HIDE
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_script],
+                capture_output=True, text=True, startupinfo=startupinfo, timeout=300,
+            )
+            if result.returncode != 0:
+                return None
+            return result.stdout.strip() or None
+
+        # Linux / other: try the common desktop dialog helpers.
+        for cmd in (
+            ["zenity", "--file-selection", "--directory", f"--title={prompt}"],
+            ["kdialog", "--getexistingdirectory", os.path.expanduser("~")],
+        ):
+            try:
+                result = subprocess.run(
+                    cmd, capture_output=True, text=True, timeout=300
+                )
+            except FileNotFoundError:
+                continue
+            if result.returncode != 0:
+                return None
+            if result.stdout.strip():
+                return result.stdout.strip()
+        return None
+
+    except Exception as e:
+        logger.warning(f"Native folder dialog unavailable: {e}")
+        return None
+
 
 def sidebar_ui(memory, is_review_phase=False, patients_available=None, all_keys=None):
     # Inject CSS globally to style buttons dynamically based on span markers
@@ -580,51 +661,18 @@ def render_acquisition_wizard(memory):
             else:
                 st.info(f"**Active Staging:**\nHost Temp (Default)")
                 
-            # Directory Picker Workaround (Native Windows dialog with web-explorer fallback)
-            if st.button("📁 Select Local Hospital Folder (C:\\...)", use_container_width=True, key="main_select_folder"):
-                try:
-                    import subprocess
-                    import sys
-                    
-                    # PowerShell command to open a modern Explorer-style folder dialog using the OpenFileDialog hack (looks like the screenshot)
-                    ps_script = (
-                        "[System.Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms') | Out-Null; "
-                        "$d = New-Object System.Windows.Forms.OpenFileDialog; "
-                        "$d.ValidateNames = $false; "
-                        "$d.CheckFileExists = $false; "
-                        "$d.CheckPathExists = $true; "
-                        "$d.FileName = 'Select this folder'; "
-                        "$d.Title = 'Select Secure Hospital Staging Folder'; "
-                        "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output ([System.IO.Path]::GetDirectoryName($d.FileName)) }"
-                    )
-                    cmd = ["powershell", "-NoProfile", "-Command", ps_script]
-                    
-                    # Hide powershell console window popup on Windows
-                    startupinfo = None
-                    if os.name == 'nt':
-                        startupinfo = subprocess.STARTUPINFO()
-                        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-                        startupinfo.wShowWindow = subprocess.SW_HIDE
-                        
-                    result = subprocess.run(
-                        cmd,
-                        capture_output=True,
-                        text=True,
-                        startupinfo=startupinfo,
-                        check=True
-                    )
-                    selected_path = result.stdout.strip()
-                    
-                    if selected_path:
-                        normalized_path = os.path.normpath(selected_path)
-                        st.session_state['new_custom_staging'] = normalized_path
-                        st.session_state['show_folder_picker'] = False
-                        st.rerun()
-                except Exception as e:
-                    # In case of any exception (e.g., if not running on Windows or PowerShell error), fallback to web explorer
+            # Directory picker: use the OS dialog, fall back to the in-app explorer.
+            if st.button("📁 Select Local Staging Folder", use_container_width=True, key="main_select_folder"):
+                selected_path = pick_folder_natively()
+                if selected_path:
+                    st.session_state['new_custom_staging'] = os.path.normpath(selected_path)
+                    st.session_state['show_folder_picker'] = False
+                    st.rerun()
+                else:
+                    # Cancelled, or no native dialog on this platform.
                     st.session_state['show_folder_picker'] = True
                     st.rerun()
-                
+
             if st.session_state.get('show_folder_picker', False):
                 st.markdown("#### 🗂️ Folder Explorer")
                 
