@@ -8,23 +8,55 @@ hf_cache_dir = MODELS_DIR / "hf_cache"
 hf_cache_dir.mkdir(parents=True, exist_ok=True)
 os.environ["HF_HOME"] = str(hf_cache_dir)
 
+_GLINER_IMPORT_ERROR = None
+
+
 def check_gliner_available():
+    """Return True only if GLiNER can actually be imported.
+
+    A presence check (importlib.util.find_spec) is not sufficient: the packages
+    can be installed and still fail to import. For example torch 2.16 removed
+    torch.jit.script, which transformers' deberta_v2 module still calls, so
+    `from gliner import GLiNER` raises AttributeError. find_spec reports the
+    package as available, the engine is then expected to work, and detection
+    silently falls back to regex only - which does not catch patient names.
+
+    The import failure, if any, is kept in _GLINER_IMPORT_ERROR so callers can
+    report it instead of degrading without telling the operator.
+    """
+    global _GLINER_IMPORT_ERROR
     try:
-        import importlib.util
-        torch_spec = importlib.util.find_spec("torch")
-        gliner_spec = importlib.util.find_spec("gliner")
-        return torch_spec is not None and gliner_spec is not None
-    except Exception:
+        import torch  # noqa: F401
+        from gliner import GLiNER  # noqa: F401
+        _GLINER_IMPORT_ERROR = None
+        return True
+    except Exception as e:
+        _GLINER_IMPORT_ERROR = f"{type(e).__name__}: {e}"
+        logger.error(
+            "GLiNER is installed but cannot be imported, so AI detection is "
+            f"unavailable: {_GLINER_IMPORT_ERROR}"
+        )
         return False
+
+
+def get_gliner_import_error():
+    """Last GLiNER import failure, or None if the import succeeded."""
+    return _GLINER_IMPORT_ERROR
 
 class LLMEngine:
     def __init__(self):
         self.model = None
         self.manual_mode = SETTINGS.get("manual_mode", False)
-        
+        # degraded is True only when manual mode was FORCED by a broken install,
+        # never when the operator chose it. load_error carries the reason.
+        self.degraded = False
+        self.load_error = None
+
         self.gliner_available = check_gliner_available()
         if not self.gliner_available:
             self.manual_mode = True
+            self.degraded = True
+            self.load_error = get_gliner_import_error()
 
         self.labels = [
             "Nome e Cognome", "Ospedale", "Città", "Provincia", "Regione",
@@ -37,8 +69,12 @@ class LLMEngine:
 
     def initialize_engine(self):
         self.manual_mode = SETTINGS.get("manual_mode", False)
+        self.degraded = False
+        self.load_error = None
         if not check_gliner_available():
             self.manual_mode = True
+            self.degraded = True
+            self.load_error = get_gliner_import_error()
 
         if self.manual_mode:
             logger.info("Manual Mode enabled. LLM Engine disabled.")
@@ -72,6 +108,8 @@ class LLMEngine:
         except Exception as e:
             logger.error(f"Failed to load GLiNER model: {e}")
             self.model = None
+            self.degraded = True
+            self.load_error = f"{type(e).__name__}: {e}"
 
     def reset_engine(self):
         self.model = None
