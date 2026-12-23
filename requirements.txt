@@ -6,4 +6,11 @@ json-repair
 gliner
 onnxruntime
 huggingface-hub
-transformers>=4.42.0
+
+# --- Pinned: an unbounded install breaks the AI detection layer ---
+# torch 2.16 removed torch.jit.script, which transformers' deberta_v2 module
+# still calls, so `from gliner import GLiNER` raises AttributeError and the
+# app falls back to regex-only detection (which does not catch patient names).
+torch>=2.5,<2.16
+# transformers 5.x fails the same way; 4.42+ is what this code was built against.
+transformers>=4.42.0,<5
