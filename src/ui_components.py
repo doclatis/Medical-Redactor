@@ -1,7 +1,7 @@
 
 import streamlit as st
 from streamlit_drawable_canvas import st_canvas
-from config import SETTINGS, STAGING_DIR
+from config import SETTINGS, STAGING_DIR, get_output_dir, is_inside_staging, resolve_staging_dir
 from utils import get_readable_size, logger
 import os
 import shutil
@@ -655,15 +655,14 @@ def render_acquisition_wizard(memory):
             
             st.caption("To prevent PHI from touching the USB drive before redaction, define a temporary folder on the hospital PC.")
             
-            current_staging = SETTINGS.get("custom_staging_path", "")
-            if current_staging:
-                st.success(f"**Active Staging:**\n`{current_staging}`")
-            else:
-                st.info(f"**Active Staging:**\nHost Temp (Default)")
+            st.info(f"**Temporary folder (wiped by the app):**\n\n`{STAGING_DIR}`")
+            if resolve_staging_dir(SETTINGS) != STAGING_DIR:
+                st.warning(f"Restart the app to switch the temporary folder to `{resolve_staging_dir(SETTINGS)}`.")
                 
             # Directory picker: use the OS dialog, fall back to the in-app explorer.
-            if st.button("📁 Select Local Staging Folder", use_container_width=True, key="main_select_folder"):
-                selected_path = pick_folder_natively()
+            if st.button("📁 Select Temporary Folder", use_container_width=True, key="main_select_folder"):
+                st.session_state['picker_target'] = 'new_custom_staging'
+                selected_path = pick_folder_natively("Select TEMPORARY folder (not the destination)")
                 if selected_path:
                     st.session_state['new_custom_staging'] = os.path.normpath(selected_path)
                     st.session_state['show_folder_picker'] = False
@@ -672,6 +671,19 @@ def render_acquisition_wizard(memory):
                     # Cancelled, or no native dialog on this platform.
                     st.session_state['show_folder_picker'] = True
                     st.rerun()
+
+            st.markdown("#### 💾 Destination for redacted files")
+            output_dir = get_output_dir()
+            st.success(f"**Exports are saved in:**\n\n`{output_dir}`")
+            if is_inside_staging(output_dir):
+                st.error("This is inside the temporary folder, which gets wiped. Choose another destination.")
+            if st.button("📁 Select Destination Folder", use_container_width=True, key="main_select_output"):
+                st.session_state['picker_target'] = 'new_custom_output'
+                selected_path = pick_folder_natively("Select DESTINATION folder for redacted files")
+                if selected_path:
+                    st.session_state['new_custom_output'] = os.path.normpath(selected_path)
+                st.session_state['show_folder_picker'] = not selected_path
+                st.rerun()
 
             if st.session_state.get('show_folder_picker', False):
                 st.markdown("#### 🗂️ Folder Explorer")
@@ -690,7 +702,7 @@ def render_acquisition_wizard(memory):
                         st.rerun()
                 with col_sel:
                     if st.button(f"✅ Select '{path_obj.name or curr}'", type="primary", use_container_width=True, key="picker_sel_btn"):
-                        st.session_state['new_custom_staging'] = curr
+                        st.session_state[st.session_state.get('picker_target', 'new_custom_staging')] = curr
                         st.session_state['show_folder_picker'] = False
                         st.rerun()
                 with col_cancel:

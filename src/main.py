@@ -45,7 +45,7 @@ import time
 from pathlib import Path
 
 # --- LOCAL IMPORTS ---
-from config import SETTINGS, OUTPUT_DIR, SETTINGS_FILE, save_settings
+from config import SETTINGS, SETTINGS_FILE, get_output_dir, is_inside_staging, save_settings
 from organization_utils import (
     generate_patient_uuid, 
     get_patient_folder_name, 
@@ -199,6 +199,11 @@ if custom_staging != SETTINGS.get('custom_staging_path', ''):
     SETTINGS['custom_staging_path'] = custom_staging
     settings_changed = True
 
+custom_output = st.session_state.get('new_custom_output', SETTINGS.get('custom_output_path', ''))
+if custom_output != SETTINGS.get('custom_output_path', ''):
+    SETTINGS['custom_output_path'] = custom_output
+    settings_changed = True
+
 if new_active_model != SETTINGS.get('active_model', 'gliner'):
     SETTINGS['active_model'] = new_active_model
     settings_changed = True
@@ -235,6 +240,10 @@ if settings_changed:
     st.rerun() # Restart to reload state (especially important for Staging Dir remounting)
 
 # --- MAIN LOGIC ---
+
+# Stays visible after an export, so the operator knows where the files went
+if st.session_state.get('last_export_path'):
+    st.success(f"✅ Last export saved in:\n\n`{st.session_state['last_export_path']}`")
 
 # --- BACKGROUND WORKER LOGIC ---
 import threading
@@ -963,7 +972,7 @@ Analyzing <code style="background-color: #0F172A; padding: 2px 6px; border-radiu
                     st.session_state['confirm_export'] = True
                     st.rerun()
             else:
-                st.warning("💾 **Confirm Patient Export**\n\nProceeding will conclude the manual review phase for this patient. All documents will be permanently processed, black-masked, and saved into the `output_pdf` folder.\n\n*If you wish to continue manual correction on other documents first, please select them from the left sidebar column.*")
+                st.warning(f"💾 **Confirm Patient Export**\n\nProceeding will conclude the manual review phase for this patient. All documents will be permanently processed, black-masked, and saved into:\n\n`{get_output_dir()}`\n\n*If you wish to continue manual correction on other documents first, please select them from the left sidebar column.*")
                 
                 st.markdown('<span id="clinical-green-btn"></span>', unsafe_allow_html=True)
                 if st.button("Yes, Export All", key="btn_confirm_export_yes", use_container_width=True):
@@ -983,6 +992,21 @@ Analyzing <code style="background-color: #0F172A; padding: 2px 6px; border-radiu
                     all_original_terms = set()
                 
                     root_folder_name = get_patient_folder_name(synthetic_id)
+                    
+                    # Check the destination first, so nothing is processed if it cannot be saved
+                    output_dir = get_output_dir()
+                    output_error = None
+                    if is_inside_staging(output_dir):
+                        output_error = "it is inside the temporary folder, which gets wiped"
+                    else:
+                        try:
+                            (output_dir / root_folder_name).mkdir(parents=True, exist_ok=True)
+                        except OSError as e:
+                            output_error = str(e)
+                    if output_error:
+                        st.session_state['start_export_process'] = False
+                        st.error(f"❌ Nothing was exported. Cannot save to `{output_dir}`: {output_error}")
+                        st.stop()
                 
                     # GDPR Audit Metrics tracking
                     total_pages_processed = 0
@@ -1063,7 +1087,7 @@ Analyzing <code style="background-color: #0F172A; padding: 2px 6px; border-radiu
                             cat_folder_name = get_category_folder_name(original_category, synthetic_id)
                             out_filename = get_output_filename(original_category, synthetic_id, original_filename, current_file_index)
                             
-                            target_dir = OUTPUT_DIR / root_folder_name / cat_folder_name
+                            target_dir = output_dir / root_folder_name / cat_folder_name
                             target_dir.mkdir(parents=True, exist_ok=True)
                         
                             out_path = target_dir / out_filename
@@ -1135,7 +1159,7 @@ The dynamic learning algorithm memorizes preferences to ensure consistency and a
 ## 🛡️ Declaration of Compliance
 All personal information identified by the operator or the AI predictive model has been permanently, irreversibly, and destructively removed via opaque black box overwriting in the final PDF files. The process ensures the anonymity of the data subjects and prevents reverse re-identification attempts through surrounding text analysis.
 """
-                        audit_report_path = OUTPUT_DIR / root_folder_name / "ANONYMIZATION_AUDIT_REPORT.md"
+                        audit_report_path = output_dir / root_folder_name / "ANONYMIZATION_AUDIT_REPORT.md"
                         try:
                             with open(audit_report_path, "w", encoding="utf-8") as f_audit:
                                 f_audit.write(report_md)
@@ -1151,6 +1175,7 @@ All personal information identified by the operator or the AI predictive model h
                         
                         st.session_state['memory'].save_memory()
                         
+                        st.session_state['last_export_path'] = str(output_dir / root_folder_name)
                         st.success(f"Data for {synthetic_id} exported successfully with GDPR Audit Report! AI updated preferences for future operations (if permitted).")
                         # Premium green border glow animation (replaces unprofessional balloons)
                         st.html("""

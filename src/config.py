@@ -28,6 +28,7 @@ DEFAULT_SETTINGS = {
     "manual_mode": False,     # Force manual mode (no AI)
     "ephemeral_session": False, # Incognito mode (don't save memory to disk)
     "custom_staging_path": "", # Optional C:\ path for strict Hospital compliance (One-Way Valve)
+    "custom_output_path": "",  # Where redacted files are exported (empty = output_pdf)
     "ai_threshold": 0.45,     # Default GLiNER / AI confidence threshold
     "date_replacement_active": False,
     "baseline_date": None,
@@ -60,10 +61,34 @@ SETTINGS = load_settings()
 # STAGING_DIR configuration (Host PC Staging to protect USB from unredacted data)
 import tempfile
 
-if SETTINGS.get("custom_staging_path", "").strip():
-    STAGING_DIR = Path(SETTINGS["custom_staging_path"].strip())
-else:
-    STAGING_DIR = Path(tempfile.gettempdir()) / "MedicalRedactorStaging"
+STAGING_FOLDER_NAME = "MedicalRedactorStaging"
+
+def resolve_staging_dir(settings):
+    """Folder for temporary, unredacted copies.
+
+    Everything in this folder is deleted by "Wipe & Exit" and "Delete Session",
+    so it is always a dedicated subfolder: the folder the operator picked may
+    already contain their own files, which must never be deleted.
+    """
+    custom = (settings.get("custom_staging_path") or "").strip()
+    if not custom:
+        return Path(tempfile.gettempdir()) / STAGING_FOLDER_NAME
+    base = Path(custom)
+    return base if base.name == STAGING_FOLDER_NAME else base / STAGING_FOLDER_NAME
+
+def get_output_dir(settings=None):
+    """Folder the redacted files are exported to. Read at export time, so a
+    change takes effect without restarting the app."""
+    settings = SETTINGS if settings is None else settings
+    custom = (settings.get("custom_output_path") or "").strip()
+    return Path(custom) if custom else OUTPUT_DIR
+
+def is_inside_staging(path):
+    """True if path is the staging folder or inside it, where it would be wiped."""
+    path, staging = Path(path).resolve(), STAGING_DIR.resolve()
+    return path == staging or staging in path.parents
+
+STAGING_DIR = resolve_staging_dir(SETTINGS)
 
 # Ensure directories exist
 OUTPUT_DIR.mkdir(exist_ok=True)
