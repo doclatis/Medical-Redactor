@@ -54,7 +54,7 @@ from organization_utils import (
 )
 from utils import logger, cleanup_session_traces
 from redaction_logic import RedactionMemory, TextAnalyzer, classify_redacted_term
-from llm_engine import LLMEngine
+from llm_engine import AIUnavailableError, LLMEngine
 from pdf_processor import PDFProcessor
 from ui_components import sidebar_ui, render_page_editor, memory_manager_ui, render_acquisition_wizard
 from worker_state import worker_lock, worker_results, worker_status
@@ -276,6 +276,7 @@ def start_background_analysis(patients_dict):
             return
         worker_status['running'] = True
         worker_status['error'] = None
+        worker_status['ai_failed'] = False
         worker_status['total_files'] = total_files
         worker_status['completed_files'] = 0
         worker_status['total_pages'] = total_pages
@@ -301,8 +302,8 @@ def start_background_analysis(patients_dict):
     def worker(memory, llm, manual_mode):
         try:
             # Lazy initialize the LLM engine
-            if not manual_mode and not llm.is_ready():
-                llm.initialize_engine()
+            if not manual_mode:
+                llm.ensure_ready()
                 
             analyzer = TextAnalyzer(memory, llm if not manual_mode else None)
             
@@ -364,6 +365,11 @@ def start_background_analysis(patients_dict):
                             worker_results['original_findings'][f_name] = file_originals
                             worker_results['processed_data'][f_name] = file_results
                             worker_status['completed_files'] += 1
+        except AIUnavailableError as e:
+            logger.error(f"AI unavailable: {e}")
+            with worker_lock:
+                worker_status['error'] = str(e)
+                worker_status['ai_failed'] = True
         except Exception as e:
             logger.error(f"Worker Error: {e}")
             import traceback
@@ -619,13 +625,33 @@ def page_editor_fragment(selected_file, curr_page, processor):
 # --- APP ROUTING ---
 # Synchronization is handled at the top of the script
 
+# Checked before anything else: after a failure some documents may be missing or
+# unchecked, so neither the review nor the export screen may be reached.
+if worker_error and not bg_running:
+    with worker_lock:
+        ai_failed = worker_status.get('ai_failed', False)
+        failed_file = worker_status.get('current_file_name', "")
+    if ai_failed:
+        st.error("🚫 **The AI is not working, so export is blocked**")
+        st.write(
+            "The app already tried to load it again, without success. Without the AI, "
+            "patient names would stay visible in documents that look redacted."
+        )
+    else:
+        st.error("🚫 **The analysis stopped because of an error, so export is blocked**")
+        if failed_file:
+            st.write(f"It stopped at this document: `{failed_file}`")
+    st.write("Documents already analysed, and your corrections, are kept while the app stays open.")
+    if st.button("🔄 Try again", type="primary", key="btn_retry_analysis"):
+        st.session_state['llm'].reset_engine()
+        start_background_analysis(grouped_patients)
+        st.rerun()
+    with st.expander("Technical details", expanded=ai_failed):
+        st.code(worker_error)
+    st.stop()
+
 if not st.session_state.get('processed_data') and not bg_running:
     
-    if worker_error:
-        st.error("The background process encountered a fatal error:")
-        st.code(worker_error)
-        st.stop()
-        
     if st.session_state.get('auto_start_analysis'):
         st.session_state['auto_start_analysis'] = False
         start_background_analysis(grouped_patients)
@@ -790,6 +816,7 @@ Analyzing page {curr_p} of {curr_f_tot}
                 curr_p = worker_status.get('current_page', 1)
                 curr_f_tot = worker_status.get('current_file_total_pages', 1)
                 running = worker_status.get('running', False)
+                failed = worker_status.get('error') is not None and not running
                 
                 elapsed = time.time() - worker_status.get('start_time', time.time())
                 eta_str = "Calculating..."
@@ -797,6 +824,9 @@ Analyzing page {curr_p} of {curr_f_tot}
                     time_per_page = elapsed / comp_p
                     eta_str = format_eta(time_per_page * (total_p - comp_p))
             
+            if failed:
+                st.rerun()  # Full page rerun, which shows the error page
+
             # Check if background analysis is fully completed
             is_completed = (comp_f >= total_f) or (not running and len(st.session_state.get('processed_data', {})) >= total_f)
             
@@ -993,6 +1023,21 @@ Analyzing <code style="background-color: #0F172A; padding: 2px 6px; border-radiu
                 
                     root_folder_name = get_patient_folder_name(synthetic_id)
                     
+                    def block_export(reason):
+                        """Abandon the export and show the AI error page."""
+                        st.session_state['start_export_process'] = False
+                        with worker_lock:
+                            worker_status['error'] = str(reason)
+                            worker_status['ai_failed'] = True
+                        st.rerun()
+
+                    llm = st.session_state['llm']
+                    if not llm.disabled_by_operator():
+                        try:
+                            llm.ensure_ready()
+                        except AIUnavailableError as e:
+                            block_export(e)
+
                     # Check the destination first, so nothing is processed if it cannot be saved
                     output_dir = get_output_dir()
                     output_error = None
@@ -1023,6 +1068,7 @@ Analyzing <code style="background-color: #0F172A; padding: 2px 6px; border-radiu
                         "Other Sensitive Information": 0
                     }
                     total_redacted_items_count = 0
+                    pending_files = []  # Written only once every document has passed
                 
                     with st.spinner(f"Exporting patient folder {synthetic_id}..."):
                         for p_file in patient_files_to_save:
@@ -1071,7 +1117,10 @@ Analyzing <code style="background-color: #0F172A; padding: 2px 6px; border-radiu
                             # Use high threshold (0.90) to minimize false positives during this strict block phase
                             parts = p_file.split("/")
                             original_category = parts[-2] if len(parts) >= 3 else "GENERIC"
-                            residues = analyzer.analyze_text(final_text, category=original_category, custom_threshold=0.90)
+                            try:
+                                residues = analyzer.analyze_text(final_text, category=original_category, custom_threshold=0.90)
+                            except AIUnavailableError as e:
+                                block_export(e)
                             
                             if residues and p_file not in st.session_state.get('ignored_residues_files', []):
                                 show_residues_dialog(parts[-1], residues, p_file)
@@ -1088,9 +1137,10 @@ Analyzing <code style="background-color: #0F172A; padding: 2px 6px; border-radiu
                             out_filename = get_output_filename(original_category, synthetic_id, original_filename, current_file_index)
                             
                             target_dir = output_dir / root_folder_name / cat_folder_name
-                            target_dir.mkdir(parents=True, exist_ok=True)
-                        
-                            out_path = target_dir / out_filename
+                            pending_files.append((target_dir / out_filename, pdf_bytes))
+
+                        for out_path, pdf_bytes in pending_files:
+                            out_path.parent.mkdir(parents=True, exist_ok=True)
                             with open(out_path, "wb") as f:
                                 f.write(pdf_bytes)
                             

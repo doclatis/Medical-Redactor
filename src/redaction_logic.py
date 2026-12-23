@@ -208,7 +208,7 @@ class TextAnalyzer:
         found_terms.update(self.memory.filter_terms(whitelist_found, is_pii=True))
         
         # 3. AI Extraction
-        if self.llm_engine and self.llm_engine.is_ready():
+        if self.llm_engine and not self.llm_engine.disabled_by_operator():
             llm_terms = self.llm_engine.extract_pii(text, category=category, custom_threshold=custom_threshold)
             filtered_llm = self.memory.filter_terms(llm_terms, is_pii=True)
             found_terms.update(filtered_llm)

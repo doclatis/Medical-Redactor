@@ -78,6 +78,10 @@ def get_gliner_import_error():
     """Last GLiNER import failure, or None if the import succeeded."""
     return _GLINER_IMPORT_ERROR
 
+class AIUnavailableError(RuntimeError):
+    """The AI layer cannot run, so names would go undetected."""
+
+
 class LLMEngine:
     def __init__(self):
         self.model = None
@@ -159,50 +163,74 @@ class LLMEngine:
     def is_ready(self):
         return self.model is not None
 
+    def disabled_by_operator(self):
+        """True only when the operator chose Manual Mode, never after a failure."""
+        return bool(SETTINGS.get("manual_mode", False)) and not self.is_ready()
+
+    def ensure_ready(self, attempts=2):
+        """Load the model if needed, retrying once. Raise if it still fails."""
+        for attempt in range(attempts):
+            if self.is_ready():
+                return
+            if attempt:
+                logger.warning("AI model failed to load. Trying again...")
+            self.initialize_engine()
+        if not self.is_ready():
+            raise AIUnavailableError(self.load_error or "The AI model could not be loaded.")
+
     def extract_pii(self, text, category="GENERIC", custom_threshold=None):
         if not text.strip():
             return []
             
-        if not self.is_ready():
-            self.initialize_engine()
-            
-        if not self.is_ready():
-            logger.warning("LLM Engine model is not initialized or failed to load.")
+        if self.disabled_by_operator():
             return []
-            
-        try:
-            # Labels for GLiNER
-            active_labels = self.labels.copy()
-            if category == "DATI_STRUTTURATI":
-                labels_to_remove = ["Data"]
-                active_labels = [l for l in active_labels if l not in labels_to_remove]
 
-            threshold = custom_threshold if custom_threshold is not None else SETTINGS.get("ai_threshold", 0.45)
-            entities = []
-            for window in split_into_windows(text):
-                entities.extend(self.model.predict_entities(window, active_labels, threshold=threshold))
-            
-            sensitive_terms = set()
-            # UI labels to strip from result if AI includes them
-            label_prefixes = [
-                "Paziente:", "Sig.", "Dott.", "Dr.", "Dr.ssa", "Prof.", "Medico:", 
-                "Nome:", "Cognome:", "Medico curante:", "Curante:", "Reparto:", 
-                "Hospital:", "Ospedale:", "Osp:", "Ref:"
-            ]
-            
-            for entity in entities:
-                raw_text = entity["text"].strip()
-                # Clean up if AI captured the label with the name
-                for prefix in label_prefixes:
-                    if raw_text.lower().startswith(prefix.lower()):
-                        raw_text = raw_text[len(prefix):].strip()
-                
-                for term in split_entity_lines(raw_text):
-                    if len(term) > 1:
-                        sensitive_terms.add(term)
-            
-            return list(sensitive_terms)
-            
+        self.ensure_ready()
+        try:
+            return self._detect(text, category, custom_threshold)
         except Exception as e:
-            logger.error(f"Inference error with GLiNER: {e}")
-            return []
+            logger.error(f"Inference error with GLiNER, reloading the model: {e}")
+
+        # Never return "nothing found" after a failure: the page would look clean.
+        self.reset_engine()
+        self.ensure_ready()
+        try:
+            return self._detect(text, category, custom_threshold)
+        except Exception as e:
+            self.reset_engine()
+            self.degraded = True
+            self.load_error = f"{type(e).__name__}: {e}"
+            raise AIUnavailableError(self.load_error) from e
+
+    def _detect(self, text, category, custom_threshold):
+        # Labels for GLiNER
+        active_labels = self.labels.copy()
+        if category == "DATI_STRUTTURATI":
+            labels_to_remove = ["Data"]
+            active_labels = [l for l in active_labels if l not in labels_to_remove]
+
+        threshold = custom_threshold if custom_threshold is not None else SETTINGS.get("ai_threshold", 0.45)
+        entities = []
+        for window in split_into_windows(text):
+            entities.extend(self.model.predict_entities(window, active_labels, threshold=threshold))
+        
+        sensitive_terms = set()
+        # UI labels to strip from result if AI includes them
+        label_prefixes = [
+            "Paziente:", "Sig.", "Dott.", "Dr.", "Dr.ssa", "Prof.", "Medico:", 
+            "Nome:", "Cognome:", "Medico curante:", "Curante:", "Reparto:", 
+            "Hospital:", "Ospedale:", "Osp:", "Ref:"
+        ]
+        
+        for entity in entities:
+            raw_text = entity["text"].strip()
+            # Clean up if AI captured the label with the name
+            for prefix in label_prefixes:
+                if raw_text.lower().startswith(prefix.lower()):
+                    raw_text = raw_text[len(prefix):].strip()
+            
+            for term in split_entity_lines(raw_text):
+                if len(term) > 1:
+                    sensitive_terms.add(term)
+        
+        return list(sensitive_terms)
