@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import unittest
@@ -19,6 +20,17 @@ class TestFolders(unittest.TestCase):
     def test_output_goes_to_chosen_folder(self):
         self.assertEqual(config.get_output_dir({"custom_output_path": str(self.chosen)}), self.chosen)
         self.assertEqual(config.get_output_dir({}), config.OUTPUT_DIR)
+
+    def test_chosen_output_is_forgotten_when_the_app_restarts(self):
+        settings_file = self.chosen / "settings.json"
+        with patch.object(config, "SETTINGS_FILE", settings_file):
+            config.save_settings({"custom_output_path": "/some/folder", "ai_threshold": 0.3})
+            self.assertNotIn("custom_output_path", json.loads(settings_file.read_text()))
+            # A path left behind by an older version is ignored too
+            settings_file.write_text(json.dumps({"custom_output_path": "/some/folder", "ai_threshold": 0.3}))
+            loaded = config.load_settings()
+        self.assertEqual(loaded["custom_output_path"], "")
+        self.assertEqual(loaded["ai_threshold"], 0.3)
 
     def test_wipe_never_deletes_the_operators_own_files(self):
         own_file = self.chosen / "my_research" / "notes.txt"

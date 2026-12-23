@@ -11,9 +11,9 @@ from pathlib import Path
 def pick_folder_natively(prompt="Select Secure Hospital Staging Folder"):
     """Open the operating system's own folder dialog and return the chosen path.
 
-    Returns the path as a string, or None if the user cancelled or no native
-    dialog is available on this platform (the caller then falls back to the
-    in-app folder explorer).
+    Returns the path as a string, "" if the user cancelled (nothing should
+    change), or None if no native dialog could be shown (the caller then falls
+    back to the in-app folder explorer).
 
     A browser cannot open an OS folder dialog itself, so this runs the dialog
     as a subprocess of the Streamlit server. That only puts the dialog on the
@@ -39,10 +39,13 @@ def pick_folder_natively(prompt="Select Secure Hospital Staging Folder"):
                 ["osascript", "-e", script],
                 capture_output=True, text=True, timeout=300,
             )
-            # Cancelling exits non-zero with "User canceled." on stderr.
             if result.returncode != 0:
+                # Error -128 is "User canceled", in every system language.
+                if "-128" in result.stderr:
+                    return ""
+                logger.warning(f"Native folder dialog failed: {result.stderr.strip()}")
                 return None
-            return result.stdout.strip() or None
+            return result.stdout.strip()
 
         if os.name == "nt":
             ps_script = (
@@ -65,7 +68,7 @@ def pick_folder_natively(prompt="Select Secure Hospital Staging Folder"):
             )
             if result.returncode != 0:
                 return None
-            return result.stdout.strip() or None
+            return result.stdout.strip()
 
         # Linux / other: try the common desktop dialog helpers.
         for cmd in (
@@ -78,12 +81,14 @@ def pick_folder_natively(prompt="Select Secure Hospital Staging Folder"):
                 )
             except FileNotFoundError:
                 continue
-            if result.returncode != 0:
-                return None
-            if result.stdout.strip():
+            if result.returncode == 0:
                 return result.stdout.strip()
+            if result.returncode == 1:  # Cancelled
+                return ""
         return None
 
+    except subprocess.TimeoutExpired:
+        return ""  # Left open too long: same as cancelling
     except Exception as e:
         logger.warning(f"Native folder dialog unavailable: {e}")
         return None
@@ -665,16 +670,13 @@ def render_acquisition_wizard(memory):
                 selected_path = pick_folder_natively("Select TEMPORARY folder (not the destination)")
                 if selected_path:
                     st.session_state['new_custom_staging'] = os.path.normpath(selected_path)
-                    st.session_state['show_folder_picker'] = False
-                    st.rerun()
-                else:
-                    # Cancelled, or no native dialog on this platform.
-                    st.session_state['show_folder_picker'] = True
-                    st.rerun()
+                st.session_state['show_folder_picker'] = selected_path is None
+                st.rerun()
 
             st.markdown("#### 💾 Destination for redacted files")
             output_dir = get_output_dir()
             st.success(f"**Exports are saved in:**\n\n`{output_dir}`")
+            st.caption("A folder you choose here is used until you close the app.")
             if is_inside_staging(output_dir):
                 st.error("This is inside the temporary folder, which gets wiped. Choose another destination.")
             if st.button("📁 Select Destination Folder", use_container_width=True, key="main_select_output"):
@@ -682,7 +684,7 @@ def render_acquisition_wizard(memory):
                 selected_path = pick_folder_natively("Select DESTINATION folder for redacted files")
                 if selected_path:
                     st.session_state['new_custom_output'] = os.path.normpath(selected_path)
-                st.session_state['show_folder_picker'] = not selected_path
+                st.session_state['show_folder_picker'] = selected_path is None
                 st.rerun()
 
             if st.session_state.get('show_folder_picker', False):

@@ -37,11 +37,16 @@ DEFAULT_SETTINGS = {
     "date_max_range_days": 365
 }
 
+# Kept in memory only: every start of the app goes back to the default, so files
+# are never exported to a folder chosen for an earlier session.
+SESSION_ONLY_SETTINGS = {"custom_output_path"}
+
 def load_settings():
     if SETTINGS_FILE.exists():
         try:
             with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
                 settings = json.load(f)
+                settings = {k: v for k, v in settings.items() if k not in SESSION_ONLY_SETTINGS}
                 return {**DEFAULT_SETTINGS, **settings} # Merge with defaults
         except Exception as e:
             print(f"Error loading settings: {e}")
@@ -51,7 +56,7 @@ def load_settings():
 def save_settings(settings):
     try:
         with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-            json.dump(settings, f, indent=4)
+            json.dump({k: v for k, v in settings.items() if k not in SESSION_ONLY_SETTINGS}, f, indent=4)
     except Exception as e:
         print(f"Error saving settings: {e}")
 
