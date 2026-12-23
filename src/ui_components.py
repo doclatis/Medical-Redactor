@@ -964,7 +964,7 @@ def render_acquisition_wizard(memory):
     render_diagnostic_panel(memory)
     return False
 
-def render_page_editor(col_toolbar, col_canvas, col_tools, file_name, page_index, pdf_processor, current_terms, manual_rects_for_page):
+def render_page_editor(col_canvas, col_tools, file_name, page_index, pdf_processor, current_terms, manual_rects_for_page):
     """
     Renders the editor for a single page:
     - Left: Canvas for manual redaction
@@ -1008,83 +1008,6 @@ def render_page_editor(col_toolbar, col_canvas, col_tools, file_name, page_index
         unsafe_allow_html=True
     )
     
-    # --- Toolbar Column (Left) ---
-    with col_toolbar:
-        st.markdown(
-            """
-            <style>
-            /* The column itself */
-            div[data-testid="stColumn"]:has(#left-toolbar-anchor) {
-                position: -webkit-sticky !important;
-                position: sticky !important;
-                top: 5rem !important;
-                height: 450px !important;
-                z-index: 999 !important;
-                overflow: visible !important;
-            }
-
-            /* Absolute positioning and rotation for the segmented control container */
-            div.element-container:has(#left-toolbar-anchor) + div.element-container > div,
-            div[data-testid="stColumn"]:has(#left-toolbar-anchor) div[data-testid="stSegmentedControl"] {
-                position: absolute !important;
-                top: 400px !important;
-                left: 10px !important;
-                width: 400px !important;
-                transform: rotate(-90deg) !important;
-                transform-origin: left top !important;
-                background: transparent !important;
-            }
-
-            /* Hide the title label ("Select mode") */
-            div.element-container:has(#left-toolbar-anchor) + div.element-container > div > label,
-            div[data-testid="stColumn"]:has(#left-toolbar-anchor) div[data-testid="stSegmentedControl"] > label {
-                display: none !important;
-            }
-
-            /* Style the horizontal button container so it looks like a unified bar */
-            div[data-testid="stColumn"]:has(#left-toolbar-anchor) div[data-testid="stSegmentedControl"] > div {
-                background-color: var(--background-color, #1E293B) !important;
-                border-radius: 8px !important;
-                border: 1px solid rgba(255, 255, 255, 0.1) !important;
-                box-shadow: 0 4px 6px rgba(0,0,0,0.3) !important;
-                padding: 5px !important;
-                height: 100% !important;
-                display: flex !important;
-                align-items: stretch !important;
-            }
-
-            /* Make sure the text is large enough and centered */
-            div[data-testid="stColumn"]:has(#left-toolbar-anchor) div[data-testid="stSegmentedControl"] * {
-                font-size: 1.05em !important;
-            }
-
-            /* Colors matching the mockup (border-top becomes the left border after -90deg rotation). 
-               We target nth-child 2,3,4 assuming child 1 is the animated background div. */
-            div[data-testid="stColumn"]:has(#left-toolbar-anchor) div[data-testid="stSegmentedControl"] > div > :nth-child(2) {
-                border-top: 4px solid #EF4444 !important;
-            }
-            div[data-testid="stColumn"]:has(#left-toolbar-anchor) div[data-testid="stSegmentedControl"] > div > :nth-child(3) {
-                border-top: 4px solid #10B981 !important;
-            }
-            div[data-testid="stColumn"]:has(#left-toolbar-anchor) div[data-testid="stSegmentedControl"] > div > :nth-child(4) {
-                border-top: 4px solid #F97316 !important;
-            }
-            </style>
-            """, unsafe_allow_html=True
-        )
-        
-        st.markdown("<div id='left-toolbar-anchor' style='margin-top: 60px;'></div>", unsafe_allow_html=True)
-        
-        canvas_mode = st.segmented_control(
-            "Select mode", 
-            options=["✏️ Draw Text", "🖍️ Draw Graphic", "🧹 Delete"], 
-            default="✏️ Draw Text",
-            key=f"canvas_mode_{file_name}_{page_index}",
-            label_visibility="collapsed"
-        )
-        
-        drawing_mode = "rect" if "Draw" in canvas_mode else "transform"
-
     # --- Text Column ---
     with col_tools:
         st.subheader("Text Redaction")
@@ -1201,12 +1124,7 @@ def render_page_editor(col_toolbar, col_canvas, col_tools, file_name, page_index
     with col_canvas:
         st.subheader("🔎 Manual Redaction")
         
-        if canvas_mode == "✏️ Draw Text":
-            st.info("✏️ **Draw Text Mode:** Click and drag to highlight text, logos, or barcodes. Text will be extracted and redacted globally.")
-        elif canvas_mode == "🖍️ Draw Graphic":
-            st.info("🖍️ **Draw Graphic Mode:** Pure graphic redaction. No text is extracted. Use only for specific rare exceptions.")
-        elif canvas_mode == "🧹 Delete":
-            st.info("🧹 **Delete Mode Active:** Double-click on any red rectangle to delete it, or click to select it and press **DELETE**.")
+        mode_help = st.container()  # Filled in below, once the mode is known
         
         # Mode switch and Zoom controls
         if 'canvas_width' not in st.session_state:
@@ -1247,11 +1165,54 @@ def render_page_editor(col_toolbar, col_canvas, col_tools, file_name, page_index
             div[data-testid="stMainBlockContainer"] {
                 overflow: visible !important;
             }
+            /* Keep the drawing tools in view while scrolling a long page */
+            div[data-testid="stLayoutWrapper"]:has(> .st-key-draw_toolbar),
+            .st-key-draw_toolbar {
+                position: sticky !important;
+                top: 3.75rem !important;
+                z-index: 99 !important;
+            }
+            .st-key-draw_toolbar {
+                background-color: light-dark(#F0F2F6, #262730);
+                border-radius: 8px;
+                padding: 6px 10px;
+            }
+            /* In a narrow window the zoom buttons move to a second line */
+            .st-key-draw_toolbar > div[data-testid="stLayoutWrapper"] > div[data-testid="stHorizontalBlock"] {
+                flex-wrap: wrap !important;
+                row-gap: 6px !important;
+            }
+            .st-key-draw_toolbar > div[data-testid="stLayoutWrapper"] > div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:first-child {
+                min-width: 22rem !important;
+            }
+            .st-key-draw_toolbar > div[data-testid="stLayoutWrapper"] > div[data-testid="stHorizontalBlock"] > div[data-testid="stColumn"]:last-child {
+                min-width: 11.5rem !important;
+            }
             </style>
             """, unsafe_allow_html=True
         )
 
-        col_spacer, col_zoom = st.columns([3.0, 1.2])
+        with st.container(key="draw_toolbar"):
+            col_mode, col_zoom = st.columns([3.0, 1.2], vertical_alignment="center")
+        with col_mode:
+            # Clicking the active mode deselects it (None): fall back to drawing text
+            canvas_mode = st.segmented_control(
+                "Select mode", 
+                options=["✏️ Draw Text", "🖍️ Draw Graphic", "🧹 Delete"], 
+                default="✏️ Draw Text",
+                key=f"canvas_mode_{file_name}_{page_index}",
+                label_visibility="collapsed"
+            ) or "✏️ Draw Text"
+            drawing_mode = "rect" if "Draw" in canvas_mode else "transform"
+
+        with mode_help:
+            if canvas_mode == "✏️ Draw Text":
+                st.info("✏️ **Draw Text Mode:** Click and drag to highlight text, logos, or barcodes. Text will be extracted and redacted globally.")
+            elif canvas_mode == "🖍️ Draw Graphic":
+                st.info("🖍️ **Draw Graphic Mode:** Pure graphic redaction. No text is extracted. Use only for specific rare exceptions.")
+            elif canvas_mode == "🧹 Delete":
+                st.info("🧹 **Delete Mode Active:** Double-click on any red rectangle to delete it, or click to select it and press **DELETE**.")
+
         with col_zoom:
             zoom_pct = int(canvas_width / 1100 * 100)
             z_col1, z_col2, z_col3 = st.columns([1, 1.2, 1], gap="small")

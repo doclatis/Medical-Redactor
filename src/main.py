@@ -386,14 +386,14 @@ def start_background_analysis(patients_dict):
 
 @st.fragment
 def page_editor_fragment(selected_file, curr_page, processor):
-    col_toolbar, col_canvas, col_tools = st.columns([0.3, 4.0, 1.5], gap="small")
+    col_canvas, col_tools = st.columns([4.3, 1.5], gap="small")
     # DATA FOR EDITOR
     current_terms = st.session_state['processed_data'][selected_file].get(curr_page, [])
     manual_rects_map = st.session_state['manual_rects'].get(selected_file, {})
     current_manual_rects = manual_rects_map.get(curr_page, [])
     
     # RENDER EDITOR
-    updated_terms, new_rects, apply_to_all, action_undo, action_clear_all, deleted_terms, canvas_mode = render_page_editor(col_toolbar, col_canvas, col_tools, selected_file, curr_page, processor, current_terms, current_manual_rects)
+    updated_terms, new_rects, apply_to_all, action_undo, action_clear_all, deleted_terms, canvas_mode = render_page_editor(col_canvas, col_tools, selected_file, curr_page, processor, current_terms, current_manual_rects)
     
     # ELABORAZIONE LOGICA CANVAS
     needs_rerun = False
