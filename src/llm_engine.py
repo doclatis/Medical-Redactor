@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 from config import MODELS_DIR, SETTINGS
 from utils import logger
@@ -9,6 +10,40 @@ hf_cache_dir.mkdir(parents=True, exist_ok=True)
 os.environ["HF_HOME"] = str(hf_cache_dir)
 
 _GLINER_IMPORT_ERROR = None
+
+# GLiNER silently ignores everything after 384 words of its input, and counts
+# each punctuation mark as a word. Longer pages are read in overlapping windows.
+WINDOW_WORDS = 300
+OVERLAP_WORDS = 50
+_WORD_PATTERN = re.compile(r"\w+(?:[-_]\w+)*|\S")  # same splitting as GLiNER
+
+
+def split_into_windows(text):
+    """Split text into overlapping windows that GLiNER can read in full."""
+    words = list(_WORD_PATTERN.finditer(text))
+    if len(words) <= WINDOW_WORDS:
+        return [text]
+    windows = []
+    for start in range(0, len(words), WINDOW_WORDS - OVERLAP_WORDS):
+        chunk = words[start:start + WINDOW_WORDS]
+        windows.append(text[chunk[0].start():chunk[-1].end()])
+        if start + WINDOW_WORDS >= len(words):
+            break
+    return windows
+
+
+def split_entity_lines(entity_text):
+    """Return an entity's text as one term per line.
+
+    Redaction matches terms within a single line, so a name that wraps
+    ("Mario\\nRossi") must become separate terms or it would not be redacted.
+    Short lowercase leftovers such as "di" are dropped: as terms of their own
+    they would be redacted everywhere in the document.
+    """
+    lines = [line.strip() for line in entity_text.splitlines() if line.strip()]
+    if len(lines) <= 1:
+        return lines
+    return [line for line in lines if not (len(line) <= 3 and line.islower())]
 
 
 def check_gliner_available():
@@ -143,7 +178,9 @@ class LLMEngine:
                 active_labels = [l for l in active_labels if l not in labels_to_remove]
 
             threshold = custom_threshold if custom_threshold is not None else SETTINGS.get("ai_threshold", 0.45)
-            entities = self.model.predict_entities(text, active_labels, threshold=threshold)
+            entities = []
+            for window in split_into_windows(text):
+                entities.extend(self.model.predict_entities(window, active_labels, threshold=threshold))
             
             sensitive_terms = set()
             # UI labels to strip from result if AI includes them
@@ -160,8 +197,9 @@ class LLMEngine:
                     if raw_text.lower().startswith(prefix.lower()):
                         raw_text = raw_text[len(prefix):].strip()
                 
-                if len(raw_text) > 1 and '\n' not in raw_text:
-                    sensitive_terms.add(raw_text)
+                for term in split_entity_lines(raw_text):
+                    if len(term) > 1:
+                        sensitive_terms.add(term)
             
             return list(sensitive_terms)
             
